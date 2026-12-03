@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LexiCheck — Real-Time Spell Checker &amp; Similarity Ranker</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">Aa</div>
+        <div>
+          <h1>LexiCheck</h1>
+          <p class="subtitle">Real-time spell detection, Damerau-Levenshtein metrics &amp; frequency ranking</p>
+        </div>
+      </div>
+
+      <div class="metrics-strip" aria-live="polite">
+        <div class="metric-pill">
+          <span class="metric-label">Words</span>
+          <span class="metric-value" id="stat-words">0</span>
+        </div>
+        <div class="metric-pill">
+          <span class="metric-label">Issues</span>
+          <span class="metric-value metric-issues" id="stat-issues">0</span>
+        </div>
+        <div class="metric-pill">
+          <span class="metric-label">Accuracy</span>
+          <span class="metric-value metric-accuracy" id="stat-accuracy">100%</span>
+        </div>
+        <div class="metric-pill">
+          <span class="metric-label">Latency</span>
+          <span class="metric-value" id="stat-latency">0 ms</span>
+        </div>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <!-- Left: Real-Time Highlighting Editor -->
+      <section class="editor-panel" aria-label="Text passage editor">
+        <div class="editor-toolbar">
+          <div class="toolbar-group">
+            <label for="sample-select" class="sr-only">Load sample passage</label>
+            <select id="sample-select" class="control-select" title="Load a sample passage">
+              <option value="">Load sample passage…</option>
+              <option value="email">Business Email (Typos)</option>
+              <option value="technical">Technical Summary (Typos)</option>
+              <option value="story">Short Passage (Typos)</option>
+            </select>
+            <button type="button" class="btn btn-primary" id="btn-fix-all" disabled>
+              Fix All Top Matches
+            </button>
+            <button type="button" class="btn btn-ghost" id="btn-undo" disabled>
+              Undo
+            </button>
+          </div>
+
+          <div class="toolbar-group">
+            <span class="live-status" id="live-status">
+              <span class="status-dot"></span> Ready
+            </span>
+            <button type="button" class="btn btn-ghost" id="btn-copy">Copy</button>
+            <button type="button" class="btn btn-ghost" id="btn-clear">Clear</button>
+          </div>
+        </div>
+
+        <div class="editor-stage" id="editor-stage">
+          <div class="editor-backdrop" id="editor-backdrop" aria-hidden="true"></div>
+          <textarea
+            id="editor-input"
+            class="editor-input"
+            spellcheck="false"
+            autocomplete="off"
+            autocorrect="off"
+            autocapitalize="off"
+            placeholder="Start typing or paste a passage here. Misspelled words are highlighted in real time — click any highlighted word to inspect ranked suggestions..."
+          ></textarea>
+
+          <!-- Floating Inline Suggestion Popover -->
+          <div class="inline-popover hidden" id="inline-popover" role="dialog" aria-label="Spelling suggestions">
+            <div class="popover-header">
+              <span class="popover-typo" id="popover-word"></span>
+              <button type="button" class="popover-close" id="popover-close" aria-label="Close suggestions">&times;</button>
+            </div>
+            <div class="popover-list" id="popover-list"></div>
+            <div class="popover-actions">
+              <button type="button" class="btn-mini" id="popover-add-dict">+ Add to Dictionary</button>
+              <button type="button" class="btn-mini" id="popover-ignore">Ignore</button>
+            </div>
+          </div>
+        </div>
+
+        <footer class="editor-footer">
+          <span>Tip: Click any <span class="wavy-sample">underlined</span> word or use the inspector panel to apply ranked replacements.</span>
+          <span id="dict-badge">Dictionary: loading…</span>
+        </footer>
+      </section>
+
+      <!-- Right: Inspector, Similarity Metrics & Settings -->
+      <aside class="inspector-panel" aria-label="Spelling inspector and metrics">
+        <nav class="tabs" role="tablist">
+          <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="issues">
+            Issues <span class="tab-count" id="tab-issues-count">0</span>
+          </button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="explorer">
+            Similarity Lab
+          </button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="settings">
+            Dictionary &amp; Rules
+          </button>
+        </nav>
+
+        <!-- Tab 1: Issues & Ranked Candidates -->
+        <div class="tab-pane active" id="tab-issues" role="tabpanel">
+          <div id="issues-empty" class="empty-state">
+            <div class="empty-icon">✓</div>
+            <h3>No spelling issues detected</h3>
+            <p>Type or load a sample passage to view real-time highlights, edit distances, and ranked suggestions.</p>
+          </div>
+          <div id="issues-list" class="issues-list"></div>
+        </div>
+
+        <!-- Tab 2: Single-Word Similarity Lab -->
+        <div class="tab-pane" id="tab-explorer" role="tabpanel">
+          <div class="lab-box">
+            <label for="lab-input" class="field-label">Inspect Word Similarity &amp; Ranking</label>
+            <div class="lab-input-row">
+              <input type="text" id="lab-input" class="text-input" placeholder="e.g. recieve, teh, accomodation" />
+              <button type="button" class="btn btn-primary" id="lab-btn">Analyze</button>
+            </div>
+            <div id="lab-status" class="lab-status"></div>
+            <div id="lab-results" class="lab-results"></div>
+          </div>
+        </div>
+
+        <!-- Tab 3: Dictionary & Ranking Settings -->
+        <div class="tab-pane" id="tab-settings" role="tabpanel">
+          <div class="settings-section">
+            <h3>Ranking Weights</h3>
+            <div class="slider-row">
+              <div class="slider-labels">
+                <span>Word Frequency</span>
+                <span id="weight-display" class="mono">65% Edit / 35% Freq</span>
+                <span>Edit Similarity</span>
+              </div>
+              <input type="range" id="weight-slider" min="0" max="100" value="65" />
+            </div>
+
+            <div class="setting-row">
+              <label for="max-distance-select">Max Edit Distance</label>
+              <select id="max-distance-select" class="control-select">
+                <option value="2" selected>2 edits (Recommended)</option>
+                <option value="1">1 edit (Strict)</option>
+              </select>
+            </div>
+
+            <label class="checkbox-row">
+              <input type="checkbox" id="opt-ignore-caps" checked />
+              <span>Ignore ALL-CAPS acronyms (API, JSON, HTTP)</span>
+            </label>
+
+            <label class="checkbox-row">
+              <input type="checkbox" id="opt-ignore-numbers" checked />
+              <span>Ignore numbers &amp; alphanumeric codes (v2, 404)</span>
+            </label>
+          </div>
+
+          <div class="settings-section">
+            <h3>Custom Dictionary</h3>
+            <div class="lab-input-row">
+              <input type="text" id="custom-word-input" class="text-input" placeholder="Add word (e.g. Kubernetes)" />
+              <button type="button" class="btn btn-primary" id="custom-word-add">Add</button>
+            </div>
+            <div id="custom-words-list" class="chip-list"></div>
+          </div>
+
+          <div class="settings-section">
+            <div class="section-header-inline">
+              <h3>Ignored This Session</h3>
+              <button type="button" class="btn-mini" id="btn-clear-ignored">Reset</button>
+            </div>
+            <div id="ignored-words-list" class="chip-list"></div>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
