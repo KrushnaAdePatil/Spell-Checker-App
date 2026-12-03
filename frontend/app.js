@@ -18,7 +18,10 @@
   // DOM references
   const editorInput = document.getElementById("editor-input");
   const editorBackdrop = document.getElementById("editor-backdrop");
+  const editorStage = document.getElementById("editor-stage");
   const sampleSelect = document.getElementById("sample-select");
+  const btnFixAll = document.getElementById("btn-fix-all");
+  const btnUndo = document.getElementById("btn-undo");
   const btnCopy = document.getElementById("btn-copy");
   const btnClear = document.getElementById("btn-clear");
   const liveStatus = document.getElementById("live-status");
@@ -29,6 +32,11 @@
   const statAccuracy = document.getElementById("stat-accuracy");
   const statLatency = document.getElementById("stat-latency");
 
+  const popover = document.getElementById("inline-popover");
+  const popoverWord = document.getElementById("popover-word");
+  const popoverList = document.getElementById("popover-list");
+  const popoverClose = document.getElementById("popover-close");
+
   const tabBtns = document.querySelectorAll(".tab-btn");
   const tabPanes = document.querySelectorAll(".tab-pane");
   const tabIssuesCount = document.getElementById("tab-issues-count");
@@ -37,6 +45,8 @@
 
   // Application state
   let currentIssues = [];
+  let activeIssueIndex = -1;
+  let undoStack = [];
   let debounceTimer = null;
   let activeAbortController = null;
 
@@ -54,6 +64,14 @@
     liveStatus.innerHTML = `<span class="status-dot"></span> ${escapeHtml(text)}`;
   }
 
+  function pushUndoSnapshot(text) {
+    if (undoStack.length === 0 || undoStack[undoStack.length - 1] !== text) {
+      undoStack.push(text);
+      if (undoStack.length > 30) undoStack.shift();
+      btnUndo.disabled = false;
+    }
+  }
+
   // Render highlighted backdrop matching exact textarea character offsets
   function renderBackdrop(text, issues) {
     if (!text) {
@@ -69,7 +87,8 @@
         html += escapeHtml(text.slice(cursor, issue.start));
       }
       const slice = text.slice(issue.start, issue.end);
-      html += `<mark class="typo-mark" data-issue-idx="${idx}">${escapeHtml(slice)}</mark>`;
+      const activeClass = idx === activeIssueIndex ? " active" : "";
+      html += `<mark class="typo-mark${activeClass}" data-issue-idx="${idx}">${escapeHtml(slice)}</mark>`;
       cursor = issue.end;
     });
 
@@ -87,6 +106,123 @@
   function syncScroll() {
     editorBackdrop.scrollTop = editorInput.scrollTop;
     editorBackdrop.scrollLeft = editorInput.scrollLeft;
+    if (!popover.classList.contains("hidden") && activeIssueIndex >= 0) {
+      positionPopoverForIssue(activeIssueIndex);
+    }
+  }
+
+  function positionPopoverForIssue(issueIdx) {
+    const mark = editorBackdrop.querySelector(`mark[data-issue-idx="${issueIdx}"]`);
+    if (!mark) {
+      popover.classList.add("hidden");
+      return;
+    }
+
+    const stageRect = editorStage.getBoundingClientRect();
+    const markRect = mark.getBoundingClientRect();
+
+    popover.classList.remove("hidden");
+    const popRect = popover.getBoundingClientRect();
+
+    let top = markRect.bottom - stageRect.top + 6;
+    if (top + popRect.height > stageRect.height - 8) {
+      top = Math.max(8, markRect.top - stageRect.top - popRect.height - 6);
+    }
+
+    let left = markRect.left - stageRect.left;
+    if (left + popRect.width > stageRect.width - 12) {
+      left = Math.max(8, stageRect.width - popRect.width - 12);
+    }
+
+    popover.style.top = `${top}px`;
+    popover.style.left = `${left}px`;
+  }
+
+  function openPopover(issueIdx) {
+    const issue = currentIssues[issueIdx];
+    if (!issue) {
+      closePopover();
+      return;
+    }
+
+    activeIssueIndex = issueIdx;
+    renderBackdrop(editorInput.value, currentIssues);
+    highlightActiveIssueCard(issueIdx);
+
+    popoverWord.textContent = `"${issue.word}"`;
+    popoverList.innerHTML = "";
+
+    if (!issue.suggestions || issue.suggestions.length === 0) {
+      popoverList.innerHTML = `<div class="lab-status">No close candidates found within edit distance.</div>`;
+    } else {
+      issue.suggestions.forEach((cand) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "popover-item";
+        btn.innerHTML = `
+          <span class="popover-word">${escapeHtml(cand.word)}</span>
+          <span class="popover-meta">DL:${cand.edit_distance} · ${Math.round(cand.similarity_score * 100)}% sim</span>
+        `;
+        btn.addEventListener("click", () => applyReplacement(issueIdx, cand.word));
+        popoverList.appendChild(btn);
+      });
+    }
+
+    positionPopoverForIssue(issueIdx);
+  }
+
+  function closePopover() {
+    popover.classList.add("hidden");
+  }
+
+  function highlightActiveIssueCard(issueIdx) {
+    const cards = issuesList.querySelectorAll(".issue-card");
+    cards.forEach((card, idx) => {
+      card.classList.toggle("active", idx === issueIdx);
+    });
+    if (issueIdx >= 0 && cards[issueIdx]) {
+      cards[issueIdx].scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }
+
+  function applyReplacement(issueIdx, replacement) {
+    const issue = currentIssues[issueIdx];
+    if (!issue) return;
+
+    const text = editorInput.value;
+    pushUndoSnapshot(text);
+
+    const updated = text.slice(0, issue.start) + replacement + text.slice(issue.end);
+    editorInput.value = updated;
+    const newCaret = issue.start + replacement.length;
+    editorInput.focus();
+    editorInput.setSelectionRange(newCaret, newCaret);
+
+    activeIssueIndex = -1;
+    closePopover();
+    runSpellCheck(true);
+  }
+
+  function fixAllTopMatches() {
+    const fixable = currentIssues.filter(
+      (issue) => issue.suggestions && issue.suggestions.length > 0
+    );
+    if (fixable.length === 0) return;
+
+    const text = editorInput.value;
+    pushUndoSnapshot(text);
+
+    let updated = text;
+    for (let i = fixable.length - 1; i >= 0; i--) {
+      const issue = fixable[i];
+      const bestWord = fixable[i].suggestions[0].word;
+      updated = updated.slice(0, issue.start) + bestWord + updated.slice(issue.end);
+    }
+
+    editorInput.value = updated;
+    activeIssueIndex = -1;
+    closePopover();
+    runSpellCheck(true);
   }
 
   function renderIssuesPanel(issues) {
@@ -95,14 +231,16 @@
 
     if (issues.length === 0) {
       issuesEmpty.style.display = "block";
+      btnFixAll.disabled = true;
       return;
     }
 
     issuesEmpty.style.display = "none";
+    btnFixAll.disabled = !issues.some((i) => i.suggestions && i.suggestions.length > 0);
 
-    issues.forEach((issue) => {
+    issues.forEach((issue, idx) => {
       const card = document.createElement("div");
-      card.className = "issue-card";
+      card.className = "issue-card" + (idx === activeIssueIndex ? " active" : "");
 
       const head = document.createElement("div");
       head.className = "issue-head";
@@ -111,9 +249,11 @@
       wordBtn.type = "button";
       wordBtn.className = "issue-word-btn";
       wordBtn.textContent = issue.word;
+      wordBtn.title = "Jump to word in editor";
       wordBtn.addEventListener("click", () => {
         editorInput.focus();
         editorInput.setSelectionRange(issue.start, issue.end);
+        openPopover(idx);
       });
 
       head.appendChild(wordBtn);
@@ -142,6 +282,7 @@
               <span>Freq: ${Math.round(cand.frequency_score * 100)}%</span>
             </span>
           `;
+          row.addEventListener("click", () => applyReplacement(idx, cand.word));
           grid.appendChild(row);
         });
       }
@@ -184,6 +325,10 @@
         const data = await res.json();
 
         currentIssues = data.issues || [];
+        if (activeIssueIndex >= currentIssues.length) {
+          activeIssueIndex = -1;
+          closePopover();
+        }
         renderBackdrop(editorInput.value, currentIssues);
         renderIssuesPanel(currentIssues);
         updateMetrics(data);
@@ -207,6 +352,30 @@
     }
   }
 
+  function findIssueAtCaret(caretPos) {
+    return currentIssues.findIndex(
+      (issue) => caretPos >= issue.start && caretPos <= issue.end
+    );
+  }
+
+  function handleCaretInteraction() {
+    const pos = editorInput.selectionStart;
+    const endPos = editorInput.selectionEnd;
+    if (pos !== endPos) {
+      closePopover();
+      return;
+    }
+    const idx = findIssueAtCaret(pos);
+    if (idx >= 0) {
+      openPopover(idx);
+    } else {
+      activeIssueIndex = -1;
+      renderBackdrop(editorInput.value, currentIssues);
+      highlightActiveIssueCard(-1);
+      closePopover();
+    }
+  }
+
   async function loadHealth() {
     try {
       const healthRes = await fetch("/api/health");
@@ -224,13 +393,35 @@
     runSpellCheck(isBoundary);
   });
   editorInput.addEventListener("scroll", syncScroll);
+  editorInput.addEventListener("click", handleCaretInteraction);
+  editorInput.addEventListener("keyup", (e) => {
+    if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) {
+      handleCaretInteraction();
+    }
+  });
+
+  popoverClose.addEventListener("click", closePopover);
 
   sampleSelect.addEventListener("change", () => {
     const key = sampleSelect.value;
     if (!key || !SAMPLES[key]) return;
+    pushUndoSnapshot(editorInput.value);
     editorInput.value = SAMPLES[key];
+    activeIssueIndex = -1;
+    closePopover();
     runSpellCheck(true);
     sampleSelect.value = "";
+  });
+
+  btnFixAll.addEventListener("click", fixAllTopMatches);
+
+  btnUndo.addEventListener("click", () => {
+    if (undoStack.length === 0) return;
+    editorInput.value = undoStack.pop();
+    btnUndo.disabled = undoStack.length === 0;
+    activeIssueIndex = -1;
+    closePopover();
+    runSpellCheck(true);
   });
 
   btnCopy.addEventListener("click", async () => {
@@ -243,7 +434,10 @@
 
   btnClear.addEventListener("click", () => {
     if (!editorInput.value) return;
+    pushUndoSnapshot(editorInput.value);
     editorInput.value = "";
+    activeIssueIndex = -1;
+    closePopover();
     runSpellCheck(true);
   });
 
