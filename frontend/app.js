@@ -36,6 +36,8 @@
   const popoverWord = document.getElementById("popover-word");
   const popoverList = document.getElementById("popover-list");
   const popoverClose = document.getElementById("popover-close");
+  const popoverAddDict = document.getElementById("popover-add-dict");
+  const popoverIgnore = document.getElementById("popover-ignore");
 
   const tabBtns = document.querySelectorAll(".tab-btn");
   const tabPanes = document.querySelectorAll(".tab-pane");
@@ -43,9 +45,28 @@
   const issuesEmpty = document.getElementById("issues-empty");
   const issuesList = document.getElementById("issues-list");
 
+  const labInput = document.getElementById("lab-input");
+  const labBtn = document.getElementById("lab-btn");
+  const labStatus = document.getElementById("lab-status");
+  const labResults = document.getElementById("lab-results");
+
+  const weightSlider = document.getElementById("weight-slider");
+  const weightDisplay = document.getElementById("weight-display");
+  const maxDistSelect = document.getElementById("max-distance-select");
+  const optIgnoreCaps = document.getElementById("opt-ignore-caps");
+  const optIgnoreNumbers = document.getElementById("opt-ignore-numbers");
+
+  const customWordInput = document.getElementById("custom-word-input");
+  const customWordAdd = document.getElementById("custom-word-add");
+  const customWordsList = document.getElementById("custom-words-list");
+  const ignoredWordsList = document.getElementById("ignored-words-list");
+  const btnClearIgnored = document.getElementById("btn-clear-ignored");
+
   // Application state
   let currentIssues = [];
   let activeIssueIndex = -1;
+  let ignoredWords = new Set();
+  let customWords = [];
   let undoStack = [];
   let debounceTimer = null;
   let activeAbortController = null;
@@ -62,6 +83,18 @@
   function setStatus(text, checking = false) {
     liveStatus.classList.toggle("checking", checking);
     liveStatus.innerHTML = `<span class="status-dot"></span> ${escapeHtml(text)}`;
+  }
+
+  function getSettings() {
+    const distanceWeight = Number(weightSlider.value) / 100;
+    return {
+      max_suggestions: 5,
+      max_edit_distance: Number(maxDistSelect.value),
+      distance_weight: distanceWeight,
+      ignore_uppercase: optIgnoreCaps.checked,
+      ignore_numbers: optIgnoreNumbers.checked,
+      ignored_words: Array.from(ignoredWords)
+    };
   }
 
   function pushUndoSnapshot(text) {
@@ -96,6 +129,7 @@
       html += escapeHtml(text.slice(cursor));
     }
 
+    // Trailing newline alignment so backdrop scrollHeight matches textarea
     if (text.endsWith("\n")) {
       html += " ";
     }
@@ -121,6 +155,7 @@
     const stageRect = editorStage.getBoundingClientRect();
     const markRect = mark.getBoundingClientRect();
 
+    // Temporarily reveal to measure dimensions
     popover.classList.remove("hidden");
     const popRect = popover.getBoundingClientRect();
 
@@ -212,6 +247,7 @@
     const text = editorInput.value;
     pushUndoSnapshot(text);
 
+    // Apply from right to left so earlier character offsets remain valid.
     let updated = text;
     for (let i = fixable.length - 1; i >= 0; i--) {
       const issue = fixable[i];
@@ -256,7 +292,23 @@
         openPopover(idx);
       });
 
-      head.appendChild(wordBtn);
+      const actions = document.createElement("div");
+      actions.className = "issue-actions";
+
+      const addBtn = document.createElement("button");
+      addBtn.type = "button";
+      addBtn.className = "btn-mini";
+      addBtn.textContent = "+ Dict";
+      addBtn.addEventListener("click", () => addWordToCustomDict(issue.normalized));
+
+      const ignoreBtn = document.createElement("button");
+      ignoreBtn.type = "button";
+      ignoreBtn.className = "btn-mini";
+      ignoreBtn.textContent = "Ignore";
+      ignoreBtn.addEventListener("click", () => ignoreWordForSession(issue.normalized));
+
+      actions.append(addBtn, ignoreBtn);
+      head.append(wordBtn, actions);
       card.appendChild(head);
 
       const grid = document.createElement("div");
@@ -319,7 +371,10 @@
           method: "POST",
           headers: { "Content-Type": "application/json" },
           signal: activeAbortController.signal,
-          body: JSON.stringify({ text })
+          body: JSON.stringify({
+            text,
+            ...getSettings()
+          })
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
@@ -376,18 +431,175 @@
     }
   }
 
-  async function loadHealth() {
+  // Custom Dictionary & Ignore Helpers
+  async function loadHealthAndDictionary() {
     try {
-      const healthRes = await fetch("/api/health");
+      const [healthRes, dictRes] = await Promise.all([
+        fetch("/api/health"),
+        fetch("/api/dictionary/custom")
+      ]);
       if (healthRes.ok) {
         const health = await healthRes.json();
         dictBadge.textContent = `Dictionary: ${health.dictionary_size.toLocaleString()} words`;
+      }
+      if (dictRes.ok) {
+        const dictData = await dictRes.json();
+        customWords = dictData.words || [];
+        renderCustomWords();
       }
     } catch {
       dictBadge.textContent = "Dictionary: offline";
     }
   }
 
+  function renderCustomWords() {
+    customWordsList.innerHTML = "";
+    if (customWords.length === 0) {
+      customWordsList.innerHTML = `<span class="lab-status">No custom words added yet.</span>`;
+      return;
+    }
+    customWords.forEach((word) => {
+      const chip = document.createElement("span");
+      chip.className = "chip";
+      chip.innerHTML = `<span>${escapeHtml(word)}</span>`;
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.title = "Remove from dictionary";
+      delBtn.innerHTML = "&times;";
+      delBtn.addEventListener("click", () => removeWordFromCustomDict(word));
+      chip.appendChild(delBtn);
+      customWordsList.appendChild(chip);
+    });
+  }
+
+  function renderIgnoredWords() {
+    ignoredWordsList.innerHTML = "";
+    if (ignoredWords.size === 0) {
+      ignoredWordsList.innerHTML = `<span class="lab-status">None ignored.</span>`;
+      return;
+    }
+    ignoredWords.forEach((word) => {
+      const chip = document.createElement("span");
+      chip.className = "chip";
+      chip.innerHTML = `<span>${escapeHtml(word)}</span>`;
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.title = "Stop ignoring";
+      delBtn.innerHTML = "&times;";
+      delBtn.addEventListener("click", () => {
+        ignoredWords.delete(word);
+        renderIgnoredWords();
+        runSpellCheck(true);
+      });
+      chip.appendChild(delBtn);
+      ignoredWordsList.appendChild(chip);
+    });
+  }
+
+  async function addWordToCustomDict(word) {
+    const cleaned = word.trim();
+    if (!cleaned) return;
+    const res = await fetch("/api/dictionary/custom", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ word: cleaned })
+    });
+    if (res.ok) {
+      const data = await res.json();
+      customWords = data.words || [];
+      renderCustomWords();
+      closePopover();
+      loadHealthAndDictionary();
+      runSpellCheck(true);
+    }
+  }
+
+  async function removeWordFromCustomDict(word) {
+    const res = await fetch(`/api/dictionary/custom/${encodeURIComponent(word)}`, {
+      method: "DELETE"
+    });
+    if (res.ok) {
+      const data = await res.json();
+      customWords = data.words || [];
+      renderCustomWords();
+      loadHealthAndDictionary();
+      runSpellCheck(true);
+    }
+  }
+
+  function ignoreWordForSession(word) {
+    const normalized = word.trim().toLowerCase();
+    if (!normalized) return;
+    ignoredWords.add(normalized);
+    renderIgnoredWords();
+    closePopover();
+    runSpellCheck(true);
+  }
+
+  // Similarity Lab
+  async function analyzeLabWord() {
+    const word = labInput.value.trim();
+    if (!word) return;
+    labStatus.textContent = "Computing edit distances & frequency scores…";
+    labResults.innerHTML = "";
+
+    const settings = getSettings();
+    const params = new URLSearchParams({
+      word,
+      max_suggestions: "8",
+      max_edit_distance: String(settings.max_edit_distance),
+      distance_weight: String(settings.distance_weight)
+    });
+
+    const res = await fetch(`/api/suggest?${params.toString()}`);
+    if (!res.ok) {
+      labStatus.textContent = "Could not analyze word.";
+      return;
+    }
+    const data = await res.json();
+    labStatus.innerHTML = data.is_valid
+      ? `<strong>${escapeHtml(data.word)}</strong> is a valid dictionary word. Closest neighbors:`
+      : `<strong>${escapeHtml(data.word)}</strong> is not in dictionary (misspelled). Ranked replacements:`;
+
+    if (!data.suggestions || data.suggestions.length === 0) {
+      labResults.innerHTML = `<div class="lab-status">No candidates within max edit distance ${settings.max_edit_distance}.</div>`;
+      return;
+    }
+
+    const table = document.createElement("table");
+    table.className = "lab-table";
+    table.innerHTML = `
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>Word</th>
+          <th>DL</th>
+          <th>Lev</th>
+          <th>Sim</th>
+          <th>Freq</th>
+          <th>Score</th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+    `;
+    const tbody = table.querySelector("tbody");
+    data.suggestions.forEach((cand, idx) => {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `
+        <td class="mono">${idx + 1}</td>
+        <td><strong>${escapeHtml(cand.word)}</strong></td>
+        <td class="mono">${cand.edit_distance}</td>
+        <td class="mono">${cand.levenshtein_distance}</td>
+        <td class="mono">${Math.round(cand.similarity_score * 100)}%</td>
+        <td class="mono">${Math.round(cand.frequency_score * 100)}%</td>
+        <td class="mono"><strong>${Math.round(cand.combined_score * 100)}%</strong></td>
+      `;
+      tbody.appendChild(tr);
+    });
+    labResults.appendChild(table);
+  }
+
+  // Event Wiring
   editorInput.addEventListener("input", (e) => {
     const isBoundary = e.data === " " || e.data === "\n" || /[.,!?;:]/.test(e.data || "");
     runSpellCheck(isBoundary);
@@ -401,6 +613,16 @@
   });
 
   popoverClose.addEventListener("click", closePopover);
+  popoverAddDict.addEventListener("click", () => {
+    if (activeIssueIndex >= 0 && currentIssues[activeIssueIndex]) {
+      addWordToCustomDict(currentIssues[activeIssueIndex].normalized);
+    }
+  });
+  popoverIgnore.addEventListener("click", () => {
+    if (activeIssueIndex >= 0 && currentIssues[activeIssueIndex]) {
+      ignoreWordForSession(currentIssues[activeIssueIndex].normalized);
+    }
+  });
 
   sampleSelect.addEventListener("change", () => {
     const key = sampleSelect.value;
@@ -455,7 +677,42 @@
     });
   });
 
+  weightSlider.addEventListener("input", () => {
+    const editPct = Number(weightSlider.value);
+    const freqPct = 100 - editPct;
+    weightDisplay.textContent = `${editPct}% Edit / ${freqPct}% Freq`;
+    runSpellCheck(false);
+  });
+
+  [maxDistSelect, optIgnoreCaps, optIgnoreNumbers].forEach((el) => {
+    el.addEventListener("change", () => runSpellCheck(true));
+  });
+
+  customWordAdd.addEventListener("click", () => {
+    addWordToCustomDict(customWordInput.value);
+    customWordInput.value = "";
+  });
+  customWordInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      addWordToCustomDict(customWordInput.value);
+      customWordInput.value = "";
+    }
+  });
+
+  btnClearIgnored.addEventListener("click", () => {
+    ignoredWords.clear();
+    renderIgnoredWords();
+    runSpellCheck(true);
+  });
+
+  labBtn.addEventListener("click", analyzeLabWord);
+  labInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") analyzeLabWord();
+  });
+
+  // Initialize with a default sample so real-time highlights are immediately visible
   editorInput.value = SAMPLES.email;
-  loadHealth();
+  renderIgnoredWords();
+  loadHealthAndDictionary();
   runSpellCheck(true);
 })();
